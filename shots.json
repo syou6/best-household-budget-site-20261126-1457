@@ -1,6 +1,8 @@
-[
-  { "file": "1-dashboard.jpg", "path": "#/dashboard", "viewport": { "width": 1280, "height": 800 } },
-  { "file": "2-budgets.jpg", "path": "#/budgets", "viewport": { "width": 1280, "height": 800 } },
-  { "file": "3-goals.jpg", "path": "#/goals", "viewport": { "width": 1280, "height": 800 } },
-  { "file": "4-dashboard-phone.jpg", "path": "#/dashboard", "viewport": { "width": 390, "height": 844 } }
-]
+{
+  "screenshots": [
+    { "file": "screenshots/1-dashboard.jpg", "route": "#/", "width": 1280, "height": 800 },
+    { "file": "screenshots/2-budgets.jpg", "route": "#/budgets", "width": 1280, "height": 800 },
+    { "file": "screenshots/3-goals.jpg", "route": "#/goals", "width": 1280, "height": 800 },
+    { "file": "screenshots/4-dashboard-phone.jpg", "route": "#/", "width": 390, "height": 844 }
+  ]
+}
