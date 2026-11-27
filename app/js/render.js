@@ -1,243 +1,232 @@
-// Page rendering: every function takes state (and UI state) and returns an HTML string.
-import { CATEGORIES, CURRENT_MONTH, MONTHS, TODAY } from './seed-data.js';
+// View renderers: one function per page, each returns an HTML string.
 import {
-  allMonths, budgetRows, buildInsights, buildTrendNotes, catById, dateLabel, daysUntil, fiftyThirtyTwenty, fmt0, fmt2,
-  goalNeededPerMonth, inMonth, monthLabel, monthlySeries, monthsLeft, monthTotals, pct, recentTransactions, shortDate,
-  spendByCategory, upcomingBills,
+  esc, fmt, fmtPct, fmtDate, fmtDay, monthLabel, monthShort, catById, catName, monthTotals, allMonthTotals, deltas,
+  spendByCategory, budgetRows, budgetSummary, goalStats, fiftyThirtyTwenty, billState, dueLabel, forecast, insightCards,
+  trendNotes, sum, parseDate,
 } from './calc.js';
-import { cashFlowChart, donutChart, progressRing } from './charts.js';
+import { CATEGORIES, MONTHS, BILLS, CURRENT_MONTH, PREV_MONTH, TODAY, INCOME_ID } from './seed-data.js';
+import { icon, donut, groupedBars, sparkline, ring } from './charts.js';
 
-export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const GOAL_COLORS = ['#1d5c52', '#c9873a', '#3d78a6', '#8b6bb5', '#c75b6b', '#7aa84f', '#b8654a'];
+export const goalColor = (i) => GOAL_COLORS[i % GOAL_COLORS.length];
 
-export const ROUTES = [
-  { path: 'dashboard', label: 'Dashboard' },
-  { path: 'transactions', label: 'Transactions' },
-  { path: 'budgets', label: 'Budgets' },
-  { path: 'goals', label: 'Goals' },
-  { path: 'trends', label: 'Trends' },
-  { path: 'insights', label: 'Insights & Bills' },
-];
+function pageHead(title, sub, extra = '') {
+  return `<div class="page-head"><div><h1>${esc(title)}</h1><p class="sub">${sub}</p></div>${extra}</div>`;
+}
 
-const STATUS_TEXT = { ok: 'On track', warn: 'Close to limit', over: 'Over budget' };
-const bar = (ratio, status, color) => `<div class="bar" role="presentation"><span class="${status}" style="width:${Math.min(100, Math.max(0, ratio * 100)).toFixed(1)}%;${status === 'ok' && color ? `background:${color}` : ''}"></span></div>`;
-const head = (title, sub) => `<div class="page-head"><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div>`;
-const card = (title, body, cls = '', action = '') => `<section class="card ${cls}"><div class="card-head"><h2>${title}</h2>${action}</div>${body}</section>`;
-const catPill = (id) => {
-  const c = catById(id);
-  return `<span class="pill"><i style="background:${c.color}"></i>${esc(c.name)}</span>`;
-};
+function card(title, body, opts = {}) {
+  const { ic = '', right = '', cls = '' } = opts;
+  return `<section class="card ${cls}"><div class="card-head"><h2>${ic ? `<span class="h-icon">${icon(ic, 18)}</span>` : ''}${esc(title)}</h2>${right}</div>${body}</section>`;
+}
 
-// ---------------------------------------------------------------- Dashboard
-export function dashboardPage(state) {
-  const t = monthTotals(state, CURRENT_MONTH);
-  const spent = spendByCategory(state, CURRENT_MONTH);
-  const rows = budgetRows(state);
-  const slices = CATEGORIES.map((c) => ({ label: c.name, value: spent[c.id], color: c.color })).sort((a, b) => b.value - a.value);
+function chip(value, goodWhenPositive, text) {
+  const r = Math.round(value);
+  if (r === 0) return `<span class="chip chip-flat">${icon('minus', 14)}${esc(text)}</span>`;
+  const good = (r > 0) === goodWhenPositive;
+  return `<span class="chip ${good ? 'chip-good' : 'chip-bad'}">${icon(r > 0 ? 'up' : 'down', 14)}${esc(text)}</span>`;
+}
+
+function statCard(label, value, ic, chipHtml, foot) {
+  return `<article class="card stat"><div class="stat-top"><span class="stat-label">${esc(label)}</span><span class="stat-ic">${icon(ic, 18)}</span></div><div class="stat-value">${esc(value)}</div><div class="stat-foot">${chipHtml}<span class="stat-note">${esc(foot)}</span></div></article>`;
+}
+
+function barRow(label, valueText, pct, status, color) {
+  return `<div class="brow"><div class="brow-top"><span class="brow-name"><i class="dot" style="background:${color}"></i>${esc(label)}</span><span class="brow-val">${esc(valueText)}</span></div><div class="bar"><span class="bar-fill s-${status}" style="width:${Math.min(100, pct).toFixed(1)}%"></span></div></div>`;
+}
+
+function txRow(t) {
+  const cat = t.type === 'income' ? { color: '#1d5c52' } : catById(t.category) || { color: '#8c8479' };
+  const amt = `${t.type === 'income' ? '+' : '-'}${fmt(t.amount, { cents: true })}`;
+  return `<li class="tx"><span class="tx-ic" style="background:${cat.color}1f;color:${cat.color}">${icon(t.type === 'income' ? 'inbox' : 'receipt', 16)}</span><span class="tx-main"><b>${esc(t.description)}</b><small>${fmtDate(t.date)} &middot; ${esc(catName(t.category))}</small></span><span class="tx-amt ${t.type}">${amt}</span></li>`;
+}
+
+const byDateDesc = (a, b) => (a.date === b.date ? (a.id < b.id ? 1 : -1) : a.date < b.date ? 1 : -1);
+
+/* ------------------------------------------------------------------ Dashboard */
+export function renderDashboard(state) {
+  const txs = state.transactions;
+  const cur = monthTotals(txs, CURRENT_MONTH);
+  const prev = monthTotals(txs, PREV_MONTH);
+  const d = deltas(cur, prev);
+  const cats = spendByCategory(txs, CURRENT_MONTH).sort((a, b) => b.amount - a.amount);
+  const rows = budgetRows(txs, CURRENT_MONTH, state.limits).sort((a, b) => b.pct - a.pct);
+  const six = allMonthTotals(txs);
+  const bs = budgetSummary(rows);
 
   const stats = [
-    ['Income', fmt0(t.income), 'Paychecks, freelance and extras'],
-    ['Spending', fmt0(t.spending), 'Across ten categories'],
-    ['Money saved', fmt0(t.saved), 'Income minus spending'],
-    ['Savings rate', pct(t.rate), 'Share of income kept'],
-  ]
-    .map(([l, v, s], i) => `<div class="stat ${i === 2 || i === 3 ? 'accent' : ''}"><span class="stat-label">${l}</span><strong>${v}</strong><span class="stat-sub">${s}</span></div>`)
-    .join('');
+    statCard('Income', fmt(cur.income), 'inbox', chip(d.income, true, `${fmt(d.income, { sign: true })}`), 'vs October'),
+    statCard('Spending', fmt(cur.spending), 'card', chip(d.spending, false, `${fmt(d.spending, { sign: true })}`), 'vs October'),
+    statCard('Saved', fmt(cur.saved), 'coin', chip(d.saved, true, `${fmt(d.saved, { sign: true })}`), 'vs October'),
+    statCard('Savings rate', `${Math.round(cur.rate)}%`, 'percent', chip(d.rate, true, `${Math.round(d.rate) > 0 ? '+' : ''}${Math.round(d.rate)} pts`), 'vs October'),
+  ].join('');
 
-  const legend = slices
-    .filter((s) => s.value > 0)
-    .map((s) => `<li><i style="background:${s.color}"></i><span>${esc(s.label)}</span><b>${fmt0(s.value)}</b><em>${pct((s.value / t.spending) * 100)}</em></li>`)
-    .join('');
+  const legend = cats.filter((c) => c.amount > 0).map((c) => `<li><i class="dot" style="background:${c.color}"></i><span>${esc(c.name)}</span><b>${fmt(c.amount)}</b></li>`).join('');
+  const donutCard = card('Where November went', `<div class="donut-wrap">${donut(cats.map((c) => ({ value: c.amount, color: c.color, label: c.name })), fmt(cur.spending), 'spent in Nov')}<ul class="legend">${legend}</ul></div>`, { ic: 'pie', cls: 'c-donut' });
 
-  const budgetBars = rows
-    .map((r) => `<div class="mini-budget"><div class="mini-top"><span>${esc(r.name)}</span><span class="${r.status}-text">${fmt0(r.spent)} / ${fmt0(r.limit)}</span></div>${bar(r.ratio, r.status, r.color)}</div>`)
-    .join('');
+  const near = rows.slice(0, 5).map((r) => barRow(r.name, `${fmt(r.amount)} / ${fmt(r.limit)}`, r.pct, r.status, r.color)).join('');
+  const budgetCard = card('Closest to the limit', `<div class="brows">${near}</div><p class="foot-note">${fmt(bs.spent)} of ${fmt(bs.limit)} budget used (${fmtPct(bs.pct)}). <a href="#/budgets">All budgets</a></p>`, { ic: 'target', cls: 'c-budget' });
 
-  const recent = recentTransactions(state, 6)
-    .map((x) => `<li><div><strong>${esc(x.desc)}</strong><span>${shortDate(x.date)} · ${esc(catById(x.category).name)}</span></div><b class="${x.type}">${x.type === 'income' ? '+' : '-'}${fmt2(x.amount)}</b></li>`)
-    .join('');
+  const spark = card('Cash flow, 6 months', `${sparkline(six)}<div class="spark-legend"><span><i class="dot" style="background:#1d5c52"></i>Income ${fmt(cur.income)}</span><span><i class="dot" style="background:#c9873a"></i>Spending ${fmt(cur.spending)}</span></div>`, { ic: 'trend', cls: 'c-spark', right: '<a class="link" href="#/trends">Trends</a>' });
 
-  const bills = upcomingBills(state);
-  const billList = bills.length
-    ? bills.map((b) => `<li><div><strong>${esc(b.name)}</strong><span>${billDue(b.dueDate)}</span></div><b>${fmt2(b.amount)}</b></li>`).join('')
-    : '<li class="empty">All bills are paid. Nicely done.</li>';
+  const top = cats.filter((c) => c.amount > 0).slice(0, 5);
+  const topMax = top.length ? top[0].amount : 1;
+  const topList = `<ol class="rank">${top.map((c, i) => `<li><span class="rank-n">${i + 1}</span><span class="rank-main"><span class="rank-top"><b>${esc(c.name)}</b><span>${fmt(c.amount)}</span></span><span class="bar bar-thin"><span class="bar-fill" style="width:${((c.amount / topMax) * 100).toFixed(1)}%;background:${c.color}"></span></span></span></li>`).join('')}</ol>`;
+  const topCard = card('Top categories', topList, { ic: 'list', cls: 'c-top' });
 
-  const goals = state.goals
-    .map((g) => {
-      const p = g.target > 0 ? (g.saved / g.target) * 100 : 0;
-      return `<div class="mini-goal"><div class="mini-top"><span>${esc(g.name)}</span><span>${fmt0(g.saved)} of ${fmt0(g.target)}</span></div>${bar(p / 100, 'ok', 'var(--accent)')}</div>`;
-    })
-    .join('');
+  const recent = [...txs].sort(byDateDesc).slice(0, 6);
+  const recentCard = card('Recent transactions', `<ul class="tx-list">${recent.map(txRow).join('')}</ul>`, { ic: 'receipt', cls: 'c-recent', right: '<a class="link" href="#/transactions">View all</a>' });
 
-  return `${head('November 2026', `Your household at a glance, as of ${dateLabel(TODAY)}.`)}
-  <div class="stats">${stats}</div>
-  <div class="grid two">
-    ${card('Spending by category', `<div class="donut-wrap">${donutChart(slices, fmt0(t.spending), 'spent')}<ul class="legend">${legend}</ul></div>`)}
-    ${card('Monthly budgets', `<div class="mini-list">${budgetBars}</div>`, '', '<a class="link" href="#/budgets">Edit limits</a>')}
-  </div>
-  <div class="grid three">
-    ${card('Recent transactions', `<ul class="rows">${recent}</ul>`, '', '<a class="link" href="#/transactions">See all</a>')}
-    ${card('Upcoming bills', `<ul class="rows">${billList}</ul>`, '', '<a class="link" href="#/insights">Manage</a>')}
-    ${card('Savings goals', `<div class="mini-list">${goals || '<p class="empty">No goals yet.</p>'}</div>`, '', '<a class="link" href="#/goals">Open</a>')}
-  </div>`;
+  const billItems = BILLS.map((b) => ({ b, s: billState(b, txs) })).filter((x) => x.s.status !== 'paid').sort((a, b) => a.b.due - b.b.due);
+  const dueTotal = sum(billItems.map((x) => x.b.amount));
+  const billList = billItems.length
+    ? `<ul class="bill-list">${billItems.map(({ b, s }) => `<li><span class="date-badge ${s.status === 'overdue' ? 'late' : ''}"><b>${b.due}</b><small>Nov</small></span><span class="bill-main"><b>${esc(b.name)}</b><small>${esc(dueLabel(s.daysAway))} &middot; ${esc(catName(b.category))}</small></span><span class="bill-amt">${fmt(b.amount, { cents: true })}</span></li>`).join('')}</ul><p class="foot-note">${fmt(dueTotal, { cents: true })} still to pay this month. <a href="#/insights">Bill schedule</a></p>`
+    : '<p class="foot-note">Every November bill is paid. <a href="#/insights">Bill schedule</a></p>';
+  const billsCard = card('Upcoming bills', billList, { ic: 'calendar', cls: 'c-bills' });
+
+  const goalMini = state.goals.map((g, i) => {
+    const s = goalStats(g);
+    return `<li><div class="mini-top"><b>${esc(g.name)}</b><span>${Math.round(s.pct)}%</span></div><div class="bar"><span class="bar-fill" style="width:${s.pct.toFixed(1)}%;background:${goalColor(i)}"></span></div><small>${fmt(g.saved)} of ${fmt(g.target)} &middot; due ${fmtDate(g.due, true)}</small></li>`;
+  }).join('');
+  const goalsCard = card('Savings goals', `<ul class="mini-goals">${goalMini}</ul>`, { ic: 'target', cls: 'c-goals', right: '<a class="link" href="#/goals">Manage</a>' });
+
+  return `${pageHead('Household overview', `November 2026 &middot; today is ${fmtDay(TODAY)}, 2026`, `<span class="pill">${icon('shield', 16)}${Math.round(cur.rate)}% of income saved</span>`)}
+<div class="stats">${stats}</div>
+<div class="section-title"><h2>November at a glance</h2><span>${esc(monthLabel(CURRENT_MONTH))}</span></div>
+<div class="glance">${donutCard}${budgetCard}<div class="stack">${spark}${topCard}</div></div>
+<div class="trio">${recentCard}${billsCard}${goalsCard}</div>`;
 }
 
-function billDue(date) {
-  const d = daysUntil(date);
-  const when = d === 0 ? 'due today' : d === 1 ? 'due tomorrow' : d > 0 ? `due in ${d} days` : `${-d} days overdue`;
-  return `${shortDate(date)} · ${when}`;
+/* ------------------------------------------------------------------ Transactions */
+export function filterTransactions(txs, f) {
+  const q = f.q.trim().toLowerCase();
+  return txs.filter((t) => {
+    if (f.month !== 'all' && t.date.slice(0, 7) !== f.month) return false;
+    if (f.category !== 'all' && t.category !== f.category) return false;
+    if (f.type !== 'all' && t.type !== f.type) return false;
+    if (q && !(t.description.toLowerCase().includes(q) || catName(t.category).toLowerCase().includes(q))) return false;
+    return true;
+  }).sort(byDateDesc);
 }
 
-// ---------------------------------------------------------------- Transactions
-export function filterTransactions(state, ui) {
-  const q = ui.q.trim().toLowerCase();
-  return state.transactions
-    .filter((t) => (ui.month === 'all' || t.date.startsWith(ui.month)) && (ui.cat === 'all' || t.category === ui.cat) && (ui.type === 'all' || t.type === ui.type) && (!q || t.desc.toLowerCase().includes(q) || catById(t.category).name.toLowerCase().includes(q)))
-    .sort((a, b) => (a.date === b.date ? (a.id < b.id ? 1 : -1) : a.date < b.date ? 1 : -1));
+export function ledgerHTML(state, ui) {
+  const list = filterTransactions(state.transactions, ui.filters);
+  const inc = sum(list.filter((t) => t.type === 'income').map((t) => t.amount));
+  const exp = sum(list.filter((t) => t.type === 'expense').map((t) => t.amount));
+  const rows = list.map((t) => {
+    const c = t.type === 'income' ? { color: '#1d5c52' } : catById(t.category) || { color: '#8c8479' };
+    return `<li class="lrow"><span class="lr-date">${fmtDate(t.date, true)}</span><span class="lr-desc"><b>${esc(t.description)}</b>${t.billId ? '<em class="tag">bill</em>' : ''}</span><span class="lr-cat"><i class="dot" style="background:${c.color}"></i>${esc(catName(t.category))}</span><span class="lr-amt tx-amt ${t.type}">${t.type === 'income' ? '+' : '-'}${fmt(t.amount, { cents: true })}</span><button type="button" class="icon-btn" data-action="delete-tx" data-id="${esc(t.id)}" aria-label="Delete ${esc(t.description)}">${icon('trash', 16)}</button></li>`;
+  }).join('');
+  const body = list.length ? `<ul class="ledger">${rows}</ul>` : '<p class="empty">No transactions match these filters. Clear the search or pick another month.</p>';
+  return `<div class="ledger-summary"><div><small>Showing</small><b>${list.length} of ${state.transactions.length}</b></div><div><small>Income</small><b class="pos">+${fmt(inc, { cents: true })}</b></div><div><small>Spending</small><b class="neg">-${fmt(exp, { cents: true })}</b></div><div><small>Net</small><b>${fmt(inc - exp, { cents: true, sign: true })}</b></div></div>${body}`;
 }
 
-export function transactionResults(state, ui) {
-  const list = filterTransactions(state, ui);
-  const inc = list.filter((t) => t.type === 'income').reduce((a, t) => a + t.amount, 0);
-  const exp = list.filter((t) => t.type === 'expense').reduce((a, t) => a + t.amount, 0);
-  const shown = list.slice(0, ui.limit);
-  const rows = shown
-    .map((t) => `<div class="tx-row"><span class="tx-date">${dateLabel(t.date)}</span><span class="tx-desc">${esc(t.desc)}</span><span class="tx-cat">${catPill(t.category)}</span><b class="tx-amt ${t.type}">${t.type === 'income' ? '+' : '-'}${fmt2(t.amount)}</b><button class="icon-btn" data-action="delete-tx" data-id="${esc(t.id)}" aria-label="Delete ${esc(t.desc)}">Delete</button></div>`)
-    .join('');
-  return `<p class="result-summary"><b>${list.length}</b> transactions · income <b class="income">${fmt2(inc)}</b> · spending <b class="expense">${fmt2(exp)}</b></p>
-  <div class="tx-table">${rows || '<p class="empty">No transactions match these filters.</p>'}</div>
-  ${list.length > shown.length ? `<button class="btn ghost" data-action="more-tx">Show more (${list.length - shown.length} left)</button>` : ''}`;
-}
-
-export function transactionsPage(state, ui) {
-  const months = allMonths(state);
-  const opt = (v, label, cur) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(label)}</option>`;
-  const monthOpts = opt('all', 'All months', ui.month) + months.slice().reverse().map((m) => opt(m, monthLabel(m), ui.month)).join('');
-  const catOpts = opt('all', 'All categories', ui.cat) + CATEGORIES.map((c) => opt(c.id, c.name, ui.cat)).join('') + opt('income', 'Income', ui.cat);
-  const typeOpts = opt('all', 'Income and expenses', ui.type) + opt('income', 'Income only', ui.type) + opt('expense', 'Expenses only', ui.type);
+export function renderTransactions(state, ui) {
+  const f = ui.filters;
+  const sel = (v, cur) => (v === cur ? ' selected' : '');
+  const monthOpts = `<option value="all"${sel('all', f.month)}>All months</option>${MONTHS.map((m) => `<option value="${m.key}"${sel(m.key, f.month)}>${m.long}</option>`).join('')}`;
+  const catOpts = `<option value="all"${sel('all', f.category)}>All categories</option>${CATEGORIES.map((c) => `<option value="${c.id}"${sel(c.id, f.category)}>${esc(c.name)}</option>`).join('')}<option value="${INCOME_ID}"${sel(INCOME_ID, f.category)}>Income</option>`;
+  const typeOpts = ['all:All types', 'expense:Expenses', 'income:Income'].map((s) => { const [v, l] = s.split(':'); return `<option value="${v}"${sel(v, f.type)}>${l}</option>`; }).join('');
   const formCats = CATEGORIES.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
-
-  return `${head('Transactions', 'Every dollar in and out, June to November 2026.')}
-  ${card('Add a transaction', `<form id="tx-form" class="form-grid" autocomplete="off">
-      <label>Date<input type="date" name="date" value="${TODAY}" required></label>
-      <label class="wide">Description<input type="text" name="desc" maxlength="80" placeholder="e.g. Corner Co-op" required></label>
-      <label>Type<select name="type"><option value="expense">Expense</option><option value="income">Income</option></select></label>
-      <label>Category<select name="category">${formCats}</select></label>
-      <label>Amount ($)<input type="number" name="amount" min="0.01" step="0.01" inputmode="decimal" placeholder="0.00" required></label>
-      <button class="btn" type="submit">Add transaction</button>
-    </form><p class="form-error" id="tx-error" role="alert"></p>`)}
-  ${card('Ledger', `<div class="filters">
-      <label class="grow">Search<input type="search" id="f-q" value="${esc(ui.q)}" placeholder="Search description or category"></label>
-      <label>Month<select id="f-month">${monthOpts}</select></label>
-      <label>Category<select id="f-cat">${catOpts}</select></label>
-      <label>Type<select id="f-type">${typeOpts}</select></label>
-    </div><div id="tx-results">${transactionResults(state, ui)}</div>`)}`;
+  const form = `<form id="tx-form" class="form-grid" novalidate>
+<label>Date<input type="date" name="date" value="${TODAY}" min="2026-06-01" max="2026-11-30" required></label>
+<label class="span2">Description<input type="text" name="description" maxlength="60" placeholder="e.g. Maple Market" required></label>
+<label>Type<select name="type"><option value="expense">Expense</option><option value="income">Income</option></select></label>
+<label>Category<select name="category">${formCats}</select></label>
+<label>Amount ($)<input type="number" name="amount" min="0.01" step="0.01" inputmode="decimal" placeholder="0.00" required></label>
+<div class="form-actions"><button class="btn btn-primary" type="submit">${icon('plus', 16)}Add transaction</button></div>
+<p class="form-error" id="tx-error" role="alert"></p></form>`;
+  const filters = `<div class="filters"><label class="search">${icon('search', 16)}<input type="search" id="f-q" value="${esc(f.q)}" placeholder="Search description or category" aria-label="Search transactions"></label>
+<label>Month<select id="f-month">${monthOpts}</select></label><label>Category<select id="f-cat">${catOpts}</select></label><label>Type<select id="f-type">${typeOpts}</select></label>
+<button type="button" class="btn btn-ghost" data-action="clear-filters">Clear</button></div>`;
+  return `${pageHead('Transactions', 'Search, filter and record everyday income and spending. Changes are saved in this browser.')}
+<div class="two-col">${card('Add a transaction', form, { ic: 'plus', cls: 'c-form' })}<div class="col-main">${card('Ledger', `${filters}<div id="ledger">${ledgerHTML(state, ui)}</div>`, { ic: 'list' })}</div></div>`;
 }
 
-// ---------------------------------------------------------------- Budgets
-export function budgetsPage(state) {
-  const rows = budgetRows(state);
-  const totalLimit = rows.reduce((a, r) => a + r.limit, 0);
-  const totalSpent = rows.reduce((a, r) => a + r.spent, 0);
-  const flagged = rows.filter((r) => r.status !== 'ok');
-  const alert = flagged.length
-    ? `<div class="notice warn" role="status"><b>Heads up:</b> ${flagged.map((r) => `${esc(r.name)} is ${r.status === 'over' ? `${fmt0(-r.remaining)} over` : 'close to'} its limit`).join('; ')}.</div>`
-    : '<div class="notice ok" role="status">Every category is comfortably within its limit.</div>';
-  const cards = rows
-    .map((r) => `<article class="card budget ${r.status}">
-      <div class="card-head"><h2><i class="dot" style="background:${r.color}"></i>${esc(r.name)}</h2><span class="badge ${r.status}">${r.status === 'ok' ? '' : '! '}${STATUS_TEXT[r.status]}</span></div>
-      <div class="budget-figures"><div><span>Spent</span><b>${fmt2(r.spent)}</b></div><div><span>${r.remaining < 0 ? 'Over by' : 'Remaining'}</span><b class="${r.remaining < 0 ? 'over-text' : ''}">${fmt2(Math.abs(r.remaining))}</b></div></div>
-      ${bar(r.ratio, r.status, r.color)}
-      <div class="budget-foot"><span>${pct(r.ratio * 100)} used</span><label>Monthly limit $<input class="limit-input" type="number" min="0" step="10" inputmode="decimal" value="${r.limit}" data-limit="${r.id}" aria-label="Monthly limit for ${esc(r.name)}"></label></div>
-    </article>`)
-    .join('');
-  return `${head('Budgets', `Monthly spending limits for ${monthLabel(CURRENT_MONTH)}. Change a limit and it saves automatically.`)}
-  <div class="stats three-stats">
-    <div class="stat"><span class="stat-label">Total budgeted</span><strong>${fmt0(totalLimit)}</strong></div>
-    <div class="stat"><span class="stat-label">Spent so far</span><strong>${fmt0(totalSpent)}</strong></div>
-    <div class="stat accent"><span class="stat-label">Left to spend</span><strong>${fmt0(totalLimit - totalSpent)}</strong></div>
-  </div>
-  ${alert}
-  <div class="grid budgets">${cards}</div>`;
+/* ------------------------------------------------------------------ Budgets */
+export function renderBudgets(state) {
+  const rows = budgetRows(state.transactions, CURRENT_MONTH, state.limits);
+  const bs = budgetSummary(rows);
+  const warn = bs.over.length
+    ? `<div class="notice notice-warn">${icon('alert', 18)}<div><b>${bs.over.length} ${bs.over.length === 1 ? 'category is' : 'categories are'} over the limit:</b> ${bs.over.map((r) => `${esc(r.name)} (${fmt(r.amount - r.limit)} over)`).join(', ')}.</div></div>`
+    : `<div class="notice notice-ok">${icon('check', 18)}<div><b>Every category is within its limit</b> for November.</div></div>`;
+  const cards = rows.map((r) => `<article class="card bcard s-${r.status}">
+<div class="bcard-head"><h3><i class="dot" style="background:${r.color}"></i>${esc(r.name)}</h3><span class="badge b-${r.status}">${r.status === 'over' ? 'Over limit' : r.status === 'warn' ? 'Near limit' : 'On track'}</span></div>
+<div class="bcard-nums"><div><small>Spent</small><b>${fmt(r.amount, { cents: true })}</b></div><div><small>${r.remaining < 0 ? 'Over by' : 'Remaining'}</small><b class="${r.remaining < 0 ? 'neg' : ''}">${fmt(Math.abs(r.remaining), { cents: true })}</b></div></div>
+<div class="bar bar-lg"><span class="bar-fill s-${r.status}" style="width:${Math.min(100, r.pct).toFixed(1)}%"></span></div>
+<div class="bcard-foot"><span>${Math.round(r.pct)}% of limit</span><label class="limit">Limit $<input type="number" min="0" step="1" inputmode="numeric" value="${r.limit}" data-action="edit-limit" data-cat="${r.id}" aria-label="${esc(r.name)} monthly limit"></label></div></article>`).join('');
+  return `${pageHead('Budgets', 'November 2026 category limits. Edit a limit and it saves as soon as you leave the field.')}
+<div class="summary-strip"><div><small>Total budget</small><b>${fmt(bs.limit)}</b></div><div><small>Total spent</small><b>${fmt(bs.spent)}</b></div><div><small>${bs.remaining < 0 ? 'Over budget' : 'Left to spend'}</small><b class="${bs.remaining < 0 ? 'neg' : 'pos'}">${fmt(Math.abs(bs.remaining))}</b></div><div><small>Used</small><b>${fmtPct(bs.pct)}</b></div></div>
+<p class="summary-line">You have spent ${fmt(bs.spent)} of a ${fmt(bs.limit)} monthly budget, with ${fmt(Math.abs(bs.remaining))} ${bs.remaining < 0 ? 'over' : 'still available'}.</p>
+${warn}<div class="legend-row"><span><i class="dot dot-ok"></i>Under 85%</span><span><i class="dot dot-warn"></i>85 to 100%</span><span><i class="dot dot-over"></i>Over 100%</span></div>
+<div class="bgrid">${cards}</div>`;
 }
 
-// ---------------------------------------------------------------- Goals
-export function goalsPage(state) {
-  const cards = state.goals
-    .map((g) => {
-      const p = g.target > 0 ? (g.saved / g.target) * 100 : 0;
-      const need = goalNeededPerMonth(g);
-      const done = g.saved >= g.target;
-      const ml = monthsLeft(g.due);
-      return `<article class="card goal" data-goal="${esc(g.id)}">
-      <div class="goal-top">${progressRing(p, g.name)}<div><h2>${esc(g.name)}</h2><p class="goal-amounts"><b>${fmt0(g.saved)}</b> of ${fmt0(g.target)}</p><p class="muted">Due ${dateLabel(g.due)}</p></div></div>
-      <p class="goal-need">${done ? 'Goal reached. Well done!' : `Save <b>${fmt0(goalNeededPerMonth(g))}</b> a month for ${ml} ${ml === 1 ? 'month' : 'months'} to get there.`}</p>
-      <div class="goal-controls"><input type="number" min="0" step="10" inputmode="decimal" placeholder="Amount" aria-label="Amount for ${esc(g.name)}" data-goal-input="${esc(g.id)}">
-        <button class="btn small" data-action="goal-add" data-id="${esc(g.id)}">Add</button>
-        <button class="btn small ghost" data-action="goal-withdraw" data-id="${esc(g.id)}">Withdraw</button></div>
-      <button class="link-btn" data-action="goal-delete" data-id="${esc(g.id)}">Remove goal</button>
-    </article>`;
-    })
-    .join('');
-  const saved = state.goals.reduce((a, g) => a + g.saved, 0);
-  const monthly = state.goals.reduce((a, g) => a + goalNeededPerMonth(g), 0);
-  return `${head('Savings goals', `${fmt0(saved)} saved across ${state.goals.length} goals. Hitting every due date needs about ${fmt0(monthly)} a month.`)}
-  <div class="grid goals">${cards}</div>
-  ${card('Start a new goal', `<form id="goal-form" class="form-grid" autocomplete="off">
-    <label class="wide">Goal name<input type="text" name="name" maxlength="50" placeholder="e.g. New bicycle" required></label>
-    <label>Target ($)<input type="number" name="target" min="1" step="1" inputmode="decimal" required></label>
-    <label>Saved already ($)<input type="number" name="saved" min="0" step="1" value="0" inputmode="decimal"></label>
-    <label>Due date<input type="date" name="due" value="2027-12-31" required></label>
-    <button class="btn" type="submit">Create goal</button></form><p class="form-error" id="goal-error" role="alert"></p>`, 'spaced')}`;
+/* ------------------------------------------------------------------ Goals */
+export function renderGoals(state) {
+  const totalSaved = sum(state.goals.map((g) => g.saved));
+  const totalTarget = sum(state.goals.map((g) => g.target));
+  const cards = state.goals.map((g, i) => {
+    const s = goalStats(g);
+    const color = goalColor(i);
+    return `<article class="card gcard">
+<div class="gcard-top">${ring(s.pct, color, `${g.name} ${Math.round(s.pct)} percent saved`)}<div class="gcard-info"><h3>${esc(g.name)}</h3><div class="gcard-amt"><b>${fmt(g.saved)}</b> of ${fmt(g.target)}</div><small>Due ${fmtDate(g.due, true)}</small></div></div>
+<div class="gcard-need">${s.done ? `${icon('check', 16)}<span>Goal reached. Nothing more needed.</span>` : `${icon('clock', 16)}<span><b>${fmt(s.monthly)}</b> a month still needed &middot; ${fmt(s.remaining)} over ${s.monthsLeft} month${s.monthsLeft === 1 ? '' : 's'}</span>`}</div>
+<div class="gcard-ctl"><label class="amt">$<input type="number" id="amt-${esc(g.id)}" min="0.01" step="0.01" inputmode="decimal" placeholder="Amount" aria-label="Amount for ${esc(g.name)}"></label>
+<button type="button" class="btn btn-primary" data-action="goal-add" data-id="${esc(g.id)}">${icon('plus', 16)}Contribute</button>
+<button type="button" class="btn btn-ghost" data-action="goal-sub" data-id="${esc(g.id)}">${icon('minus', 16)}Withdraw</button></div>
+<p class="form-error" id="err-${esc(g.id)}" role="alert"></p></article>`;
+  }).join('');
+  const form = `<form id="goal-form" class="form-grid goal-form" novalidate>
+<label class="span2">Goal name<input type="text" name="name" maxlength="40" placeholder="e.g. Kitchen refresh" required></label>
+<label>Target ($)<input type="number" name="target" min="1" step="1" inputmode="numeric" placeholder="3000" required></label>
+<label>Due date<input type="date" name="due" min="2026-12-01" required></label>
+<div class="form-actions"><button class="btn btn-primary" type="submit">${icon('plus', 16)}Create goal</button></div>
+<p class="form-error" id="goal-error" role="alert"></p></form>`;
+  return `${pageHead('Savings goals', `${fmt(totalSaved)} saved toward ${fmt(totalTarget)} across ${state.goals.length} goals (${fmtPct((totalSaved / totalTarget) * 100)}).`)}
+<div class="ggrid">${cards}</div>
+<div class="section-title"><h2>Create your own goal</h2></div>${card('New goal', form, { ic: 'target' })}`;
 }
 
-// ---------------------------------------------------------------- Trends
-export function trendsPage(state) {
-  const series = monthlySeries(state);
-  const chart = cashFlowChart(series.map((s) => ({ ...s, label: monthLabel(s.month), short: monthLabel(s.month, true) })));
-  const tableRows = series
-    .map((s, i) => {
-      const prev = series[i - 1];
-      const delta = prev ? s.spending - prev.spending : null;
-      const dtxt = delta === null ? '-' : `<span class="${delta > 0 ? 'over-text' : 'ok-text'}">${delta > 0 ? '+' : '-'}${fmt0(Math.abs(delta))}</span>`;
-      return `<tr${s.month === CURRENT_MONTH ? ' class="current"' : ''}><th scope="row">${monthLabel(s.month)}</th><td>${fmt0(s.income)}</td><td>${fmt0(s.spending)}</td><td>${fmt0(s.saved)}</td><td>${pct(s.rate)}</td><td>${dtxt}</td></tr>`;
-    })
-    .join('');
-  const notes = buildTrendNotes(state).map((n) => `<li>${esc(n)}</li>`).join('');
-  return `${head('Trends', 'Six months of cash flow, June to November 2026.')}
-  <div class="grid two trend-grid">
-    ${card('Income vs spending', chart)}
-    ${card('What the trend shows', `<ul class="notes">${notes}</ul>`)}
-  </div>
-  ${card('Month by month', `<div class="table-wrap"><table class="data"><thead><tr><th>Month</th><th>Income</th><th>Spending</th><th>Saved</th><th>Savings rate</th><th>Spending vs prior</th></tr></thead><tbody>${tableRows}</tbody></table></div>`, 'spaced')}`;
+/* ------------------------------------------------------------------ Trends */
+export function renderTrends(state) {
+  const t = allMonthTotals(state.transactions);
+  const notes = trendNotes(state.transactions);
+  const avg = (k) => sum(t.map((x) => x[k])) / t.length;
+  const avgRate = t.reduce((a, x) => a + x.rate, 0) / t.length;
+  const tbl = `<div class="table-wrap"><table class="table"><thead><tr><th>Month</th><th class="num">Income</th><th class="num">Spending</th><th class="num">Saved</th><th class="num">Rate</th></tr></thead><tbody>${t.map((x) => `<tr${x.ym === CURRENT_MONTH ? ' class="hl"' : ''}><td>${esc(x.long)}</td><td class="num">${fmt(x.income)}</td><td class="num">${fmt(x.spending)}</td><td class="num ${x.saved < 0 ? 'neg' : ''}">${fmt(x.saved)}</td><td class="num">${Math.round(x.rate)}%</td></tr>`).join('')}</tbody><tfoot><tr><td>Six-month average</td><td class="num">${fmt(avg('income'))}</td><td class="num">${fmt(avg('spending'))}</td><td class="num">${fmt(avg('saved'))}</td><td class="num">${Math.round(avgRate)}%</td></tr></tfoot></table></div>`;
+  const chart = `${groupedBars(t)}<div class="spark-legend"><span><i class="dot" style="background:#1d5c52"></i>Income</span><span><i class="dot" style="background:#c9873a"></i>Spending</span></div>`;
+  const noteHtml = `<div class="notes">${notes.map((n) => `<article class="note"><span class="note-ic">${icon(n.icon, 18)}</span><div><h3>${esc(n.title)}</h3><p>${esc(n.text)}</p></div></article>`).join('')}</div>`;
+  return `${pageHead('Trends', 'Income against spending, June to November 2026.')}
+${card('Income vs spending', chart, { ic: 'trend' })}
+<div class="two-col eq"><div>${card('Month by month', tbl, { ic: 'list' })}</div><div>${card('What the numbers say', noteHtml, { ic: 'bulb' })}</div></div>`;
 }
 
-// ---------------------------------------------------------------- Insights & Bills
-export function insightsPage(state) {
-  const rule = fiftyThirtyTwenty(state);
-  const ruleRows = rule.rows
-    .map((r) => {
-      const good = r.key === 'savings' ? r.actual >= r.target : r.actual <= r.target;
-      const verdict = good ? (r.key === 'savings' ? 'Above target' : 'Within target') : r.key === 'savings' ? 'Below target' : 'Above target';
-      return `<div class="rule-row"><div class="rule-top"><b>${r.label}</b><span>${fmt0(r.amount)} · <b>${pct(r.actual)}</b> of income <em class="badge ${good ? 'ok' : 'warn'}">${verdict}</em></span></div>
-        <div class="bar rule-bar" role="presentation"><span class="${good ? 'ok' : 'warn'}" style="width:${Math.min(100, r.actual).toFixed(1)}%"></span><u style="left:${r.target}%" title="Target ${r.target}%"></u></div>
-        <p class="muted">Target ${r.target}% · ${r.note}</p></div>`;
-    })
-    .join('');
-  const insights = buildInsights(state).map((i) => `<article class="card insight ${i.tone || ''}"><h3>${esc(i.title)}</h3><p>${esc(i.text)}</p></article>`).join('');
-  const bills = [...state.bills].sort((a, b) => (a.dueDate < b.dueDate ? -1 : 1))
-    .map((b) => `<li class="bill ${b.paid ? 'paid' : ''}"><div class="bill-date"><span>${monthLabel(b.dueDate.slice(0, 7), true)}</span><b>${Number(b.dueDate.slice(8))}</b></div>
-      <div class="bill-main"><strong>${esc(b.name)}</strong><span>${esc(catById(b.category).name)} · ${b.paid ? 'Paid' : billDue(b.dueDate)}</span></div>
-      <b class="bill-amt">${fmt2(b.amount)}</b>
-      <button class="switch" role="switch" aria-checked="${b.paid}" data-action="toggle-bill" data-id="${esc(b.id)}" aria-label="${esc(b.name)} paid"><span></span></button></li>`)
-    .join('');
-  const unpaid = state.bills.filter((b) => !b.paid).reduce((a, b) => a + b.amount, 0);
-  return `${head('Insights and Bills', 'How November is shaping up, in plain language, plus the bills still to come.')}
-  ${card('The 50 30 20 check', `<p class="muted lead">A common rule of thumb: about 50% of income on needs, 30% on wants and 20% into savings. Here is how your ${monthLabel(CURRENT_MONTH)} compares.</p><div class="rules">${ruleRows}</div>`)}
-  <h2 class="section-title">Insights</h2><div class="grid insights">${insights}</div>
-  ${card('Recurring bills', `<p class="muted lead">${fmt0(unpaid)} still to pay this month. Marking a bill paid records it as an expense on its due date.</p><ul class="bills">${bills}</ul>`, 'spaced')}
-  <div class="reset-box"><div><b>Reset to sample data</b><p class="muted">Restores the original transactions, budgets, goals and bills. Your changes will be lost.</p></div><button class="btn danger" data-action="reset">Reset to sample data</button></div>`;
-}
+/* ------------------------------------------------------------------ Insights & Bills */
+export function renderInsights(state) {
+  const txs = state.transactions;
+  const f = fiftyThirtyTwenty(txs, CURRENT_MONTH);
+  const rule = f.rows.map((r) => {
+    const diff = r.pct - r.target;
+    const good = r.key === 'savings' ? diff >= 0 : diff <= 0;
+    const verdict = r.key === 'savings' ? (diff >= 0 ? `${fmtPct(Math.abs(diff), 1)} above target` : `${fmtPct(Math.abs(diff), 1)} below target`) : (diff <= 0 ? `${fmtPct(Math.abs(diff), 1)} under target` : `${fmtPct(Math.abs(diff), 1)} over target`);
+    return `<div class="rule"><div class="rule-top"><b>${r.label}</b><span>${fmt(r.amount)} &middot; <b>${fmtPct(r.pct, 1)}</b> of income</span></div><div class="bar bar-lg rule-bar"><span class="bar-fill ${good ? 's-ok' : 's-over'}" style="width:${Math.min(100, r.pct).toFixed(1)}%"></span><i class="target-mark" style="left:${r.target}%" title="Target ${r.target}%"></i></div><div class="rule-foot"><small>${esc(r.note)}</small><span class="badge ${good ? 'b-ok' : 'b-over'}">Target ${r.target}% &middot; ${verdict}</span></div></div>`;
+  }).join('');
+  const ruleCard = card('50/30/20 check, November', `<div class="rules">${rule}</div>`, { ic: 'percent' });
 
-export function navHtml(active) {
-  return ROUTES.map((r) => `<a href="#/${r.path}" data-route="${r.path}" ${active === r.path ? 'aria-current="page"' : ''}>${r.label.replace('&', '&amp;')}</a>`).join('');
+  const cards = insightCards(txs, state.goals).map((c) => `<article class="card insight t-${c.tone}"><span class="insight-ic">${icon(c.icon, 20)}</span><h3>${esc(c.title)}</h3><div class="insight-val">${esc(c.value)}</div><p>${esc(c.text)}</p></article>`).join('');
+
+  const billRows = BILLS.map((b) => ({ b, s: billState(b, txs) }));
+  const total = sum(BILLS.map((b) => b.amount));
+  const paidTotal = sum(billRows.filter((x) => x.s.status === 'paid').map((x) => x.s.tx.amount));
+  const billTable = `<div class="table-wrap"><table class="table bills"><thead><tr><th>Bill</th><th>Due</th><th class="num">Amount</th><th>Status</th><th class="center">Paid</th></tr></thead><tbody>${billRows.map(({ b, s }) => `<tr><td><b>${esc(b.name)}</b><small>${esc(catName(b.category))}</small></td><td>${fmtDate(s.dueDate)}</td><td class="num">${fmt(b.amount, { cents: true })}</td><td><span class="badge ${s.status === 'paid' ? 'b-ok' : s.status === 'overdue' ? 'b-over' : 'b-warn'}">${s.status === 'paid' ? 'Paid' : s.status === 'overdue' ? 'Overdue' : 'Upcoming'}</span></td><td class="center"><label class="switch"><input type="checkbox" data-action="toggle-bill" data-id="${b.id}"${s.status === 'paid' ? ' checked' : ''} aria-label="Mark ${esc(b.name)} paid"><span></span></label></td></tr>`).join('')}</tbody><tfoot><tr><td colspan="2">All bills</td><td class="num">${fmt(total, { cents: true })}</td><td colspan="2">${fmt(paidTotal, { cents: true })} paid so far</td></tr></tfoot></table></div>`;
+  const billsCard = card('Recurring bills, November', billTable, { ic: 'calendar' });
+
+  const fc = forecast(txs, state.goals);
+  const fcCard = card('Savings forecast', `<div class="forecast"><div class="fc"><small>Monthly pace</small><b>${fmt(fc.pace)}</b></div><div class="fc"><small>In 6 months</small><b>${fmt(fc.in6)}</b></div><div class="fc"><small>In 12 months</small><b>${fmt(fc.in12)}</b></div></div><p class="foot-note">At November's saving pace of ${fmt(fc.pace)} a month, you would add about ${fmt(fc.in6)} in 6 months and ${fmt(fc.in12)} in 12 months. Goals hold ${fmt(fc.parked)} today, which would grow to ${fmt(fc.parked6)} and ${fmt(fc.parked12)} if all of it were set aside.</p>`, { ic: 'trend' });
+
+  const reset = card('Sample data', `<p class="foot-note">Everything you add or change is stored only in this browser. Restore the original June to November 2026 household data at any time.</p><button type="button" class="btn btn-danger" data-action="reset">${icon('refresh', 16)}Reset to sample data</button>`, { ic: 'refresh', cls: 'c-reset' });
+
+  return `${pageHead('Insights & bills', 'What November looks like against the 50/30/20 rule, plus every recurring bill.')}
+${ruleCard}<div class="insights">${cards}</div>
+<div class="two-col eq">${billsCard}<div class="stack">${fcCard}${reset}</div></div>`;
 }

@@ -1,21 +1,21 @@
-// Browser storage: load, save and reset the household state in localStorage.
+// localStorage persistence with an in-memory fallback if storage is unavailable.
 import { createSeedState } from './seed-data.js';
 
-const KEY = 'hearthledger.state.v1';
+const KEY = 'hearthledger.v3';
 
-function looksValid(s) {
-  return s && typeof s === 'object' && Array.isArray(s.transactions) && Array.isArray(s.goals) && Array.isArray(s.bills) && s.budgets && typeof s.budgets === 'object';
+function valid(s) {
+  return s && s.version === 3 && Array.isArray(s.transactions) && Array.isArray(s.goals) && s.limits && typeof s.limits === 'object';
 }
 
 export function loadState() {
   try {
     const raw = window.localStorage.getItem(KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
-      if (looksValid(parsed)) return parsed;
+      const s = JSON.parse(raw);
+      if (valid(s)) return s;
     }
-  } catch (err) {
-    /* storage unavailable or corrupted: fall through to seed data */
+  } catch (e) {
+    /* fall through to seed */
   }
   return createSeedState();
 }
@@ -24,7 +24,7 @@ export function saveState(state) {
   try {
     window.localStorage.setItem(KEY, JSON.stringify(state));
     return true;
-  } catch (err) {
+  } catch (e) {
     return false;
   }
 }
@@ -32,10 +32,10 @@ export function saveState(state) {
 export function resetState() {
   try {
     window.localStorage.removeItem(KEY);
-  } catch (err) {
+  } catch (e) {
     /* ignore */
   }
-  const fresh = createSeedState();
-  saveState(fresh);
-  return fresh;
+  const s = createSeedState();
+  saveState(s);
+  return s;
 }
